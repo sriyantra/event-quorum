@@ -156,6 +156,14 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
         self.me
     }
 
+    pub fn key(&self) -> &SecretKey {
+        &self.key
+    }
+
+    pub fn validators(&self) -> &Arc<ValidatorSet> {
+        &self.set
+    }
+
     pub fn height(&self) -> Height {
         self.machine.height()
     }

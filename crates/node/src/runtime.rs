@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use consensus::ValidatorId;
+use consensus::{SecretKey, Signature, ValidatorId, ValidatorSet};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
@@ -19,6 +19,9 @@ const OUTBOUND_QUEUE: usize = 1024;
 const CALL_QUEUE: usize = 256;
 const MIN_BACKOFF: Duration = Duration::from_millis(100);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const CHALLENGE: usize = 32;
+const SIGNATURE: usize = 96;
 
 #[derive(Clone, Debug)]
 pub struct Peer {
@@ -65,7 +68,6 @@ pub fn spawn<A, S>(
     core: Core<A, S>,
     listener: TcpListener,
     peers: Vec<Peer>,
-    validators: usize,
     tick: Duration,
     shutdown: CancellationToken,
 ) -> (Handle<A, S>, JoinHandle<()>)
@@ -77,14 +79,16 @@ where
     let (calls_tx, calls_rx) = mpsc::channel(CALL_QUEUE);
     let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_QUEUE);
     let me = core.id();
+    let set = Arc::clone(core.validators());
 
     let mut outbound = BTreeMap::new();
     for peer in peers.into_iter().filter(|peer| peer.id != me) {
         let (tx, rx) = mpsc::channel(OUTBOUND_QUEUE);
         outbound.insert(peer.id, tx);
-        tokio::spawn(write_peer(me, peer.addr, rx, shutdown.clone()));
+        let key = core.key().clone();
+        tokio::spawn(write_peer(me, key, peer, rx, shutdown.clone()));
     }
-    tokio::spawn(accept(listener, inbound_tx, validators, shutdown.clone()));
+    tokio::spawn(accept(listener, inbound_tx, me, set, shutdown.clone()));
 
     let task = tokio::spawn(run(core, outbound, inbound_rx, calls_rx, tick, shutdown));
     (Handle { calls: calls_tx }, task)
@@ -149,33 +153,64 @@ fn encode<P: serde::Serialize>(msg: &Msg<P>) -> Frame {
     frame.into()
 }
 
+fn handshake_bytes(challenge: &[u8], dialer: ValidatorId, listener: ValidatorId) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(5 + challenge.len());
+    bytes.push(6);
+    bytes.extend_from_slice(&dialer.0.to_le_bytes());
+    bytes.extend_from_slice(&listener.0.to_le_bytes());
+    bytes.extend_from_slice(challenge);
+    bytes
+}
+
+async fn dial(me: ValidatorId, key: &SecretKey, peer: &Peer) -> std::io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(&peer.addr).await?;
+    stream.set_nodelay(true)?;
+    let mut challenge = [0u8; CHALLENGE];
+    stream.read_exact(&mut challenge).await?;
+    let signature = key.sign(&handshake_bytes(&challenge, me, peer.id));
+    stream.write_u16_le(me.0).await?;
+    stream.write_all(signature.as_bytes()).await?;
+    Ok(stream)
+}
+
+async fn admit(stream: &mut TcpStream, me: ValidatorId, set: &ValidatorSet) -> Option<ValidatorId> {
+    let mut challenge = [0u8; CHALLENGE];
+    getrandom::fill(&mut challenge).ok()?;
+    stream.write_all(&challenge).await.ok()?;
+    let dialer = ValidatorId(stream.read_u16_le().await.ok()?);
+    let mut signature = vec![0u8; SIGNATURE];
+    stream.read_exact(&mut signature).await.ok()?;
+    let bytes = handshake_bytes(&challenge, dialer, me);
+    set.verify(dialer, &bytes, &Signature::from_bytes(signature))
+        .then_some(dialer)
+}
+
 async fn write_peer(
     me: ValidatorId,
-    addr: String,
+    key: SecretKey,
+    peer: Peer,
     mut frames: mpsc::Receiver<Frame>,
     shutdown: CancellationToken,
 ) {
     let mut backoff = MIN_BACKOFF;
     loop {
-        if let Ok(mut stream) = TcpStream::connect(&addr).await {
-            let _ = stream.set_nodelay(true);
-            if stream.write_u16_le(me.0).await.is_ok() {
-                debug!(peer = %addr, "connected");
-                backoff = MIN_BACKOFF;
-                loop {
-                    let frame = tokio::select! {
-                        _ = shutdown.cancelled() => return,
-                        frame = frames.recv() => frame,
-                    };
-                    let Some(frame) = frame else {
-                        return;
-                    };
-                    if stream.write_all(&frame).await.is_err() {
-                        break;
-                    }
+        let dialed = tokio::time::timeout(HANDSHAKE_TIMEOUT, dial(me, &key, &peer)).await;
+        if let Ok(Ok(mut stream)) = dialed {
+            debug!(peer = %peer.addr, "connected");
+            backoff = MIN_BACKOFF;
+            loop {
+                let frame = tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    frame = frames.recv() => frame,
+                };
+                let Some(frame) = frame else {
+                    return;
+                };
+                if stream.write_all(&frame).await.is_err() {
+                    break;
                 }
-                warn!(peer = %addr, "connection lost");
             }
+            warn!(peer = %peer.addr, "connection lost");
         }
         tokio::select! {
             _ = shutdown.cancelled() => return,
@@ -188,7 +223,8 @@ async fn write_peer(
 async fn accept<P>(
     listener: TcpListener,
     inbound: mpsc::Sender<(ValidatorId, Msg<P>)>,
-    validators: usize,
+    me: ValidatorId,
+    set: Arc<ValidatorSet>,
     shutdown: CancellationToken,
 ) where
     P: serde::de::DeserializeOwned + Send + 'static,
@@ -204,7 +240,8 @@ async fn accept<P>(
         tokio::spawn(read_peer(
             stream,
             inbound.clone(),
-            validators,
+            me,
+            Arc::clone(&set),
             shutdown.clone(),
         ));
     }
@@ -213,17 +250,16 @@ async fn accept<P>(
 async fn read_peer<P>(
     mut stream: TcpStream,
     inbound: mpsc::Sender<(ValidatorId, Msg<P>)>,
-    validators: usize,
+    me: ValidatorId,
+    set: Arc<ValidatorSet>,
     shutdown: CancellationToken,
 ) where
     P: serde::de::DeserializeOwned + Send + 'static,
 {
-    let Ok(id) = stream.read_u16_le().await else {
+    let admitted = tokio::time::timeout(HANDSHAKE_TIMEOUT, admit(&mut stream, me, &set)).await;
+    let Ok(Some(from)) = admitted else {
         return;
     };
-    if id as usize >= validators {
-        return;
-    }
     let mut body = Vec::new();
     loop {
         let len = tokio::select! {
@@ -243,7 +279,7 @@ async fn read_peer<P>(
         let Ok(msg) = rmp_serde::from_slice(&body) else {
             return;
         };
-        if inbound.send((ValidatorId(id), msg)).await.is_err() {
+        if inbound.send((from, msg)).await.is_err() {
             return;
         }
     }

@@ -66,7 +66,11 @@ impl<E: Clone + Serialize> Pool<E> {
 
     pub fn observe(&mut self, event: E) {
         let id = event_id(&event);
-        if self.finished.contains(&id) {
+        let signed = self
+            .entries
+            .get(&id)
+            .is_some_and(|entry| entry.signatures.contains_key(&self.me));
+        if signed || self.finished.contains(&id) {
             return;
         }
         let signature = self.key.sign(&sign_bytes(&id));

@@ -14,6 +14,7 @@ use cross_venue_margin::feed::{Feeds, MarkRx};
 use cross_venue_margin::metrics::Metrics;
 use cross_venue_margin::risk::{MarketId, Venue};
 use cross_venue_margin::venue;
+use margin_quorum::watch;
 use margin_quorum::{External, MarginApp, Payload};
 use node::runtime::{self, Handle, Peer, now_ms};
 use node::{Config, Core, FileStorage};
@@ -33,6 +34,11 @@ struct Validator {
 
 fn keygen(count: usize, dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
+    let file = dir.join("validators.json");
+    if file.exists() {
+        println!("{} exists, keeping the keys", file.display());
+        return Ok(());
+    }
     let mut validators = Vec::new();
     for node in 0..count {
         let mut seed = [0u8; 32];
@@ -50,7 +56,6 @@ fn keygen(count: usize, dir: &Path) -> Result<()> {
             proof: hex::encode(key.prove_possession().as_bytes()),
         });
     }
-    let file = dir.join("validators.json");
     std::fs::write(&file, serde_json::to_vec_pretty(&validators)?)?;
     println!("wrote {count} keys and {}", file.display());
     Ok(())
@@ -239,7 +244,6 @@ async fn main() -> Result<()> {
         core,
         listener,
         peers,
-        set.len(),
         Duration::from_millis(200),
         shutdown.clone(),
     );
@@ -266,6 +270,27 @@ async fn main() -> Result<()> {
             marks,
             shutdown.clone(),
         ));
+    }
+
+    let wallets =
+        watch::parse_wallets(&var_or("WATCH_WALLETS", "")).map_err(|error| anyhow!(error))?;
+    if !wallets.is_empty() {
+        let (events_tx, mut events) = tokio::sync::mpsc::channel(256);
+        tokio::spawn(watch::run(
+            var_or("HL_API_URL", "https://api.hyperliquid.xyz"),
+            wallets,
+            coins.iter().cloned().collect(),
+            var_or("WATCH_SINCE_MS", "0").parse()?,
+            Duration::from_millis(var_or("WATCH_INTERVAL_MS", "5000").parse()?),
+            events_tx,
+            shutdown.clone(),
+        ));
+        let node = node.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                node.call(move |core| core.app_mut().observe(event)).await;
+            }
+        });
     }
 
     let api = Router::new()

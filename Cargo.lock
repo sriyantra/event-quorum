@@ -1245,6 +1245,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "node",
+ "reqwest",
  "rmp-serde",
  "rust_decimal",
  "rustls",
@@ -1320,6 +1321,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "consensus",
+ "getrandom 0.4.3",
  "rmp-serde",
  "serde",
  "serde_bytes",
