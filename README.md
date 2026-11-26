@@ -51,10 +51,10 @@ decided block  --> block log (append, fsync) --> margin engine
 
 - `crates/consensus` is the protocol as a state machine with no I/O and no
   clock: messages and timeouts in, messages and timeout requests out. It is
-  the three step algorithm (propose, prevote, precommit, with a lock on the
-  value a node precommitted) from "The latest gossip on BFT consensus"
-  (Buchman, Kwon, Milosevic, 2018). Votes are BLS signatures, and a commit
-  is the aggregate of a quorum's precommits.
+  the Tendermint algorithm (propose, prevote, precommit, with a lock on the
+  value a node precommitted) as given in "The latest gossip on BFT
+  consensus" (Buchman, Kwon, Milosevic, 2018). Votes are BLS signatures,
+  and a commit is the aggregate of a quorum's precommits.
 - `crates/node` runs that machine: it validates proposals, stores blocks,
   serves them to nodes that fell behind, and relays the votes a round
   depends on. One task owns all of it, and each peer has its own task and a
