@@ -53,7 +53,13 @@ pub enum Msg<P> {
 pub enum Effect<P> {
     Broadcast(Msg<P>),
     Send(ValidatorId, Msg<P>),
-    Timer { after_ms: u64, timeout: Timeout },
+    Timer { after_ms: u64, wake: Wake },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wake {
+    Consensus(Timeout),
+    Start(Height),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -63,6 +69,7 @@ pub struct Config {
     pub precommit_timeout_ms: u64,
     pub timeout_step_ms: u64,
     pub max_clock_drift_ms: u64,
+    pub block_interval_ms: u64,
 }
 
 impl Config {
@@ -94,6 +101,7 @@ pub struct Core<A: App, S> {
     persisted: Option<Persisted>,
     evidence: Vec<(Vote, Vote)>,
     diverged: bool,
+    started: bool,
 }
 
 impl<A: App, S: Storage<A::Payload>> Core<A, S> {
@@ -140,6 +148,7 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
             persisted: None,
             evidence: Vec::new(),
             diverged: false,
+            started: false,
         }
     }
 
@@ -181,10 +190,15 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
 
     pub fn start(&mut self, now: u64) -> Vec<Effect<A::Payload>> {
         let mut effects = Vec::new();
+        self.begin(now, &mut effects);
+        effects
+    }
+
+    fn begin(&mut self, now: u64, effects: &mut Vec<Effect<A::Payload>>) {
+        self.started = true;
         let outputs = self.machine.start();
         self.persist();
-        self.process(outputs, now, &mut effects);
-        effects
+        self.process(outputs, now, effects);
     }
 
     pub fn on_message(
@@ -228,10 +242,18 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
         effects
     }
 
-    pub fn on_timeout(&mut self, timeout: Timeout, now: u64) -> Vec<Effect<A::Payload>> {
+    pub fn on_wake(&mut self, wake: Wake, now: u64) -> Vec<Effect<A::Payload>> {
         let mut effects = Vec::new();
-        if !self.diverged {
-            self.drive(Input::Timeout(timeout), now, &mut effects);
+        if self.diverged {
+            return effects;
+        }
+        match wake {
+            Wake::Consensus(timeout) => self.drive(Input::Timeout(timeout), now, &mut effects),
+            Wake::Start(height) => {
+                if height == self.machine.height() && !self.started {
+                    self.begin(now, &mut effects);
+                }
+            }
         }
         effects
     }
@@ -329,7 +351,7 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
                 }
                 Output::Schedule(timeout) => effects.push(Effect::Timer {
                     after_ms: self.config.timeout(&timeout),
-                    timeout,
+                    wake: Wake::Consensus(timeout),
                 }),
                 Output::GetValue { height, round } => {
                     let time = now.max(self.tip_time + 1);
@@ -374,9 +396,15 @@ impl<A: App, S: Storage<A::Payload>> Core<A, S> {
         self.chain.push((block, commit));
 
         self.machine = Machine::new(self.me, self.key.clone(), Arc::clone(&self.set), next);
-        let outputs = self.machine.start();
-        self.persist();
-        self.process(outputs, now, effects);
+        self.started = false;
+        if self.config.block_interval_ms == 0 {
+            self.begin(now, effects);
+        } else {
+            effects.push(Effect::Timer {
+                after_ms: self.config.block_interval_ms,
+                wake: Wake::Start(next),
+            });
+        }
 
         for message in std::mem::take(&mut self.pending) {
             self.on_consensus(message, now, effects);

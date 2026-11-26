@@ -35,6 +35,7 @@ fn config() -> Config {
         precommit_timeout_ms: 150,
         timeout_step_ms: 100,
         max_clock_drift_ms: 500,
+        block_interval_ms: 0,
     }
 }
 

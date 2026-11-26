@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use consensus::{
-    Height, Message, Proposal, SecretKey, Timeout, ValidatorId, ValidatorSet, Value, Vote,
-};
+use consensus::{Height, Message, Proposal, SecretKey, ValidatorId, ValidatorSet, Value, Vote};
 
-use crate::core::{App, Block, Config, Core, Effect, Msg};
+use crate::core::{App, Block, Config, Core, Effect, Msg, Wake};
 use crate::storage::{MemStorage, Storage};
 
 pub struct Rng(u64);
@@ -41,20 +39,9 @@ pub struct Net {
 }
 
 enum Event<P> {
-    Deliver {
-        to: usize,
-        from: usize,
-        msg: Msg<P>,
-    },
-    Timeout {
-        node: usize,
-        life: u32,
-        timeout: Timeout,
-    },
-    Tick {
-        node: usize,
-        life: u32,
-    },
+    Deliver { to: usize, from: usize, msg: Msg<P> },
+    Timeout { node: usize, life: u32, wake: Wake },
+    Tick { node: usize, life: u32 },
 }
 
 pub fn keys(n: usize) -> (Vec<SecretKey>, Arc<ValidatorSet>) {
@@ -285,15 +272,11 @@ impl<A: App> Sim<A> {
                     self.route(to, effects);
                 }
             }
-            Event::Timeout {
-                node,
-                life,
-                timeout,
-            } => {
+            Event::Timeout { node, life, wake } => {
                 if self.lives[node] == life
                     && let Some(core) = self.nodes[node].as_mut()
                 {
-                    let effects = core.on_timeout(timeout, now);
+                    let effects = core.on_wake(wake, now);
                     self.route(node, effects);
                 }
             }
@@ -312,14 +295,14 @@ impl<A: App> Sim<A> {
     fn route(&mut self, from: usize, effects: Vec<Effect<A::Payload>>) {
         for effect in effects {
             match effect {
-                Effect::Timer { after_ms, timeout } => {
+                Effect::Timer { after_ms, wake } => {
                     let life = self.lives[from];
                     self.schedule(
                         self.now + after_ms,
                         Event::Timeout {
                             node: from,
                             life,
-                            timeout,
+                            wake,
                         },
                     );
                 }
