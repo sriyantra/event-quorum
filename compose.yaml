@@ -1,0 +1,72 @@
+x-node: &node
+  build: .
+  depends_on:
+    keys:
+      condition: service_completed_successfully
+
+x-environment: &environment
+  VALIDATORS_FILE: /keys/validators.json
+  PEERS: node0:7000,node1:7000,node2:7000,node3:7000
+  COINS: BTC,ETH
+
+services:
+  keys:
+    build: .
+    command: ["keygen", "4", "/keys"]
+    volumes:
+      - keys:/keys
+
+  node0:
+    <<: *node
+    environment:
+      <<: *environment
+      NODE_ID: 0
+      KEY_FILE: /keys/node-0.key
+    volumes:
+      - keys:/keys:ro
+      - data0:/data
+    ports:
+      - "8080:8080"
+
+  node1:
+    <<: *node
+    environment:
+      <<: *environment
+      NODE_ID: 1
+      KEY_FILE: /keys/node-1.key
+    volumes:
+      - keys:/keys:ro
+      - data1:/data
+    ports:
+      - "8081:8080"
+
+  node2:
+    <<: *node
+    environment:
+      <<: *environment
+      NODE_ID: 2
+      KEY_FILE: /keys/node-2.key
+    volumes:
+      - keys:/keys:ro
+      - data2:/data
+    ports:
+      - "8082:8080"
+
+  node3:
+    <<: *node
+    environment:
+      <<: *environment
+      NODE_ID: 3
+      KEY_FILE: /keys/node-3.key
+    volumes:
+      - keys:/keys:ro
+      - data3:/data
+    ports:
+      - "8083:8080"
+
+volumes:
+  keys:
+  data0:
+  data1:
+  data2:
+  data3:
