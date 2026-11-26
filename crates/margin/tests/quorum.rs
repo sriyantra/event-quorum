@@ -224,3 +224,29 @@ fn the_same_holds_on_lossy_links_with_a_restart() {
         assert_same_state(&sim);
     }
 }
+
+#[test]
+fn a_fill_seen_before_its_account_waits_for_it() {
+    let mut sim = sim(4);
+    vote_all(&mut sim, 100_000);
+    let early = External::Filled {
+        reference: "hl-early".into(),
+        account: AccountId(1),
+        market: hl(),
+        side: Side::Long,
+        size: Decimal::ONE,
+        px: Decimal::from(100_000),
+    };
+    observe(&mut sim, &[0, 1, 2, 3], &early);
+    sim.run_for(3_000);
+    assert!((0..NODES).all(|node| sim.node(node).unwrap().app().applied() == 0));
+
+    open(&mut sim, "open-1", 1);
+    wait(&mut sim, "the early fill", |app| app.applied() == 2);
+    for node in 0..NODES {
+        let app = sim.node(node).unwrap().app();
+        assert!(app.rejected().is_empty());
+        assert_eq!(account(app, 1).unwrap()["positions"][0]["size"], "1");
+    }
+    assert_same_state(&sim);
+}

@@ -13,6 +13,8 @@ use node::attest::{Attestation, Certified, Pool};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+pub mod watch;
+
 pub const MAX_VOTE_AGE_MS: u64 = 5_000;
 pub const MAX_VOTE_AHEAD_MS: u64 = 500;
 pub const MAX_EVENTS_PER_BLOCK: usize = 256;
@@ -204,6 +206,15 @@ impl MarginApp {
         self.votes.entry(market).or_default().insert(self.me, vote);
     }
 
+    fn ready(&self, event: &External) -> bool {
+        match event {
+            External::AccountOpened { .. } => true,
+            External::Deposited { account, .. } | External::Filled { account, .. } => {
+                self.engine.view(*account).is_some()
+            }
+        }
+    }
+
     fn execute(&mut self, event: &External, time: u64) -> Result<Vec<Event>, EngineError> {
         match event {
             External::AccountOpened { collateral, .. } => self
@@ -263,7 +274,9 @@ impl App for MarginApp {
             .pool
             .certified()
             .into_iter()
-            .filter(|certified| !self.applied.contains(&certified.id()))
+            .filter(|certified| {
+                !self.applied.contains(&certified.id()) && self.ready(&certified.event)
+            })
             .take(MAX_EVENTS_PER_BLOCK)
             .collect();
         let quorum = self.set.quorum();
@@ -289,7 +302,10 @@ impl App for MarginApp {
         payload.events.len() <= MAX_EVENTS_PER_BLOCK
             && payload.events.iter().all(|certified| {
                 let id = certified.id();
-                !self.applied.contains(&id) && events.insert(id) && certified.verify(&self.set)
+                !self.applied.contains(&id)
+                    && self.ready(&certified.event)
+                    && events.insert(id)
+                    && certified.verify(&self.set)
             })
             && payload.marks.iter().all(|group| {
                 self.valid_marks(group, time) && markets.insert(group[0].market.clone())

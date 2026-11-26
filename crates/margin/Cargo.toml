@@ -13,6 +13,7 @@ cross-venue-margin = { git = "https://github.com/sriyantra/cross-venue-margin", 
 getrandom = "0.4.3"
 hex = "0.4.3"
 node = { version = "0.1.0", path = "../node" }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rmp-serde = "1.3.1"
 rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
